@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+tmp/
+# Logs and test/debug artifacts
+*.log
+server*.log
+export-*.json
+export-*.docx
+export-*.pdf
+smoke-*.json
+smoke-*.docx
+smoke-*.pdf
+spike-output.txt
+test-output.txt

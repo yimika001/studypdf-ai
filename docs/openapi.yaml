@@ -1,0 +1,808 @@
+openapi: 3.0.3
+info:
+  title: StudyPDF AI API
+  version: 1.0.0
+  description: >
+    Backend API for StudyPDF AI, a study-companion service that turns
+    uploaded PDF lecture material into AI-generated study packs
+    (summaries, explanations, glossaries, flashcards, practice questions)
+    and exports them as PDF or DOCX files. No authentication, no
+    persistent accounts; sessions are temporary and processed in memory
+    with a TTL.
+servers:
+  - url: http://localhost:3000
+    description: Local development server (default PORT from config)
+
+tags:
+  - name: Health
+  - name: Sessions
+  - name: AI Features
+  - name: Export
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Health check
+      responses:
+        "200":
+          description: Service is up
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                required: [status]
+
+  /v1/sessions:
+    post:
+      tags: [Sessions]
+      summary: Upload a PDF and create a document session
+      description: >
+        Accepts a single PDF file via multipart/form-data. Validates
+        extension, MIME type, size, and file signature. On success, a
+        session is created and returned immediately; document processing
+        (text extraction, OCR fallback, chapter/section detection, table
+        extraction, knowledge-model assembly) runs asynchronously
+        afterward and does not affect upload latency. There is currently
+        no endpoint to poll session/processing status.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: A single PDF file (field name must be "file").
+              required: [file]
+      responses:
+        "201":
+          description: Session created; processing started in the background
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: object
+                    properties:
+                      sessionId:
+                        type: string
+                        format: uuid
+                      status:
+                        $ref: "#/components/schemas/SessionStatus"
+                    required: [sessionId, status]
+                  meta:
+                    $ref: "#/components/schemas/ResponseMeta"
+                required: [success, data, meta]
+        "400":
+          description: >
+            Missing file, wrong extension/MIME type, empty/oversized file,
+            or file content does not match a PDF signature. Possible
+            error codes: FILE_REQUIRED, INVALID_EXTENSION,
+            INVALID_MIME_TYPE, INVALID_FILE_SIZE, INVALID_FILE_SIGNATURE.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Session could not be created (SESSION_CREATE_FAILED) or an unhandled internal error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/sessions/{id}:
+    get:
+      tags: [Sessions]
+      summary: Poll session status and retrieve the assembled knowledge document once ready
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          description: >
+            Current session status/progress for any known status.
+            knowledgeDocument is populated only when status is "ready".
+            This route never returns 409 (unlike the AI-feature routes) —
+            polling during processing is the point.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionDetailResponse"
+        "404":
+          $ref: "#/components/responses/SessionNotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /v1/sessions/{id}/ai/quick-summary:
+    post:
+      tags: [AI Features]
+      summary: Generate a quick summary for a ready session
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChapterOnlyBody"
+      responses:
+        "200":
+          description: Quick summary generated
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/QuickSummaryResult"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "404":
+          $ref: "#/components/responses/SessionNotFound"
+        "409":
+          $ref: "#/components/responses/SessionNotReady"
+        "502":
+          $ref: "#/components/responses/AIUpstreamError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/sessions/{id}/ai/explain-simply:
+    post:
+      tags: [AI Features]
+      summary: Generate a simplified explanation for a ready session
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChapterOnlyBody"
+      responses:
+        "200":
+          description: Explanation generated
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/ExplainSimplyResult"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "404":
+          $ref: "#/components/responses/SessionNotFound"
+        "409":
+          $ref: "#/components/responses/SessionNotReady"
+        "502":
+          $ref: "#/components/responses/AIUpstreamError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/sessions/{id}/ai/glossary-builder:
+    post:
+      tags: [AI Features]
+      summary: Generate a glossary of key terms for a ready session
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChapterOnlyBody"
+      responses:
+        "200":
+          description: Glossary generated
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/GlossaryBuilderResult"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "404":
+          $ref: "#/components/responses/SessionNotFound"
+        "409":
+          $ref: "#/components/responses/SessionNotReady"
+        "502":
+          $ref: "#/components/responses/AIUpstreamError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/sessions/{id}/ai/flashcards:
+    post:
+      tags: [AI Features]
+      summary: Generate flashcards for a ready session
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FlashcardsBody"
+      responses:
+        "200":
+          description: Flashcards generated
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/FlashcardsResult"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "404":
+          $ref: "#/components/responses/SessionNotFound"
+        "409":
+          $ref: "#/components/responses/SessionNotReady"
+        "502":
+          $ref: "#/components/responses/AIUpstreamError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/sessions/{id}/ai/practice-center:
+    post:
+      tags: [AI Features]
+      summary: Generate exam-style practice questions for a ready session
+      description: >
+        Defaults to whole-document context when chapterId is omitted
+        (Practice Center is not chapter-scoped by default).
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PracticeCenterBody"
+      responses:
+        "200":
+          description: Practice questions generated
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/PracticeCenterResult"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "404":
+          $ref: "#/components/responses/SessionNotFound"
+        "409":
+          $ref: "#/components/responses/SessionNotReady"
+        "502":
+          $ref: "#/components/responses/AIUpstreamError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/sessions/{id}/export/{format}:
+    post:
+      tags: [Export]
+      summary: Export an already-generated AI feature result as PDF or DOCX
+      description: >
+        Stateless formatting endpoint: the client must supply the
+        feature id and the exact result object previously returned by
+        the corresponding AI feature route. This endpoint never calls
+        the AI provider and does not cache or persist the export. The
+        session is only used to confirm it exists and is ready.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+        - name: format
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [pdf, docx]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExportRequestBody"
+      responses:
+        "200":
+          description: >
+            Binary file content. Content-Type is application/pdf for
+            format=pdf or
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document
+            for format=docx. A Content-Disposition header of the form
+            attachment; filename="<sessionId>-<feature>.<format>" is set.
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+              description: 'attachment; filename="<sessionId>-<feature>.<format>"'
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document:
+              schema:
+                type: string
+                format: binary
+        "400":
+          description: >
+            Invalid format path param, or body fails validation (unknown
+            feature, or result does not match that feature's response
+            schema).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/SessionNotFound"
+        "409":
+          $ref: "#/components/responses/SessionNotReady"
+        "500":
+          description: Export generation failed (EXPORT_FAILED).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+components:
+  parameters:
+    SessionId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    ValidationError:
+      description: Request failed schema validation (VALIDATION_ERROR).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    SessionNotFound:
+      description: No session exists with this id (SESSION_NOT_FOUND).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    SessionNotReady:
+      description: >
+        Session exists but has not finished processing, or processing
+        failed, so no knowledge document is available yet
+        (SESSION_NOT_READY).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    AIUpstreamError:
+      description: >
+        The AI provider request failed (AI_PROVIDER_ERROR) or the
+        provider's response did not match the expected schema
+        (AI_RESPONSE_INVALID).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    RateLimited:
+      description: >
+        Too many requests from this client (window: 15 minutes, limit:
+        100 requests). Standard RateLimit-* headers are included on all
+        responses; this body is returned directly by the rate limiter
+        and does not include a requestId field.
+      headers:
+        RateLimit-Limit:
+          schema:
+            type: integer
+        RateLimit-Remaining:
+          schema:
+            type: integer
+        RateLimit-Reset:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              success:
+                type: boolean
+                example: false
+              error:
+                type: object
+                properties:
+                  code:
+                    type: string
+                    example: RATE_LIMITED
+                  message:
+                    type: string
+            required: [success, error]
+
+  schemas:
+    SessionStatus:
+      type: string
+      enum:
+        - created
+        - processing
+        - extracting
+        - ocr
+        - detecting-structure
+        - assembling
+        - ready
+        - failed
+        - expired
+      description: >
+        Progressive processing status. There is currently no endpoint to
+        read this value after session creation; it is documented here
+        because SESSION_NOT_READY (409) means the session is in any
+        status other than "ready".
+
+    ResponseMeta:
+      type: object
+      properties:
+        requestId:
+          type: string
+          description: >
+            Echoes the X-Request-Id request header if provided, otherwise
+            a server-generated UUID. Also always set as the X-Request-Id
+            response header on every response.
+        timestamp:
+          type: string
+          format: date-time
+      required: [requestId, timestamp]
+
+    SuccessEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        data: {}
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+      required: [success, data, meta]
+
+    ErrorResponse:
+      type: object
+      description: >
+        Emitted by the global error handler for all non-2xx JSON
+        responses except the 429 rate-limit body (see RateLimited
+        response), which is returned directly by the rate limiter
+        middleware before requestId is attached at this level.
+      properties:
+        success:
+          type: boolean
+          example: false
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              example: VALIDATION_ERROR
+            message:
+              type: string
+            details:
+              description: >
+                Present for VALIDATION_ERROR; shape matches Zod's
+                error.flatten() output (fieldErrors/formErrors). Omitted
+                or undefined for other error codes.
+              type: object
+              additionalProperties: true
+          required: [code, message]
+        requestId:
+          type: string
+      required: [success, error, requestId]
+
+    SessionDetailResponse:
+      type: object
+      description: >
+        Raw (non-enveloped) status/progress response — distinct from the
+        success/data/meta envelope used by other routes.
+      properties:
+        sessionId:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/SessionStatus"
+        progress:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: Rounded percentage, derived from the internal 0-1 progress value.
+        error:
+          type: string
+          nullable: true
+        knowledgeDocument:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/KnowledgeDocument"
+          description: Populated only when status is "ready"; null otherwise.
+      required: [sessionId, status, progress, error, knowledgeDocument]
+
+    KnowledgeDocument:
+      type: object
+      description: New schema — not previously represented at the top level; purely additive.
+      properties:
+        metadata:
+          type: object
+          properties:
+            pageCount:
+              type: integer
+            title:
+              type: string
+              nullable: true
+            author:
+              type: string
+              nullable: true
+            pdfFormatVersion:
+              type: string
+              nullable: true
+            processedAt:
+              type: string
+              format: date-time
+            ocrPageCount:
+              type: integer
+          required: [pageCount, title, author, pdfFormatVersion, processedAt, ocrPageCount]
+        pages:
+          type: array
+          items:
+            type: object
+            properties:
+              pageNumber:
+                type: integer
+              text:
+                type: string
+              ocrUsed:
+                type: boolean
+            required: [pageNumber, text, ocrUsed]
+        chapters:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              title:
+                type: string
+              startPage:
+                type: integer
+              endPage:
+                type: integer
+              confidence:
+                type: string
+                enum: [high, medium, low]
+              sections:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                    chapterId:
+                      type: string
+                    title:
+                      type: string
+                    startPage:
+                      type: integer
+                    endPage:
+                      type: integer
+                    confidence:
+                      type: string
+                      enum: [high, medium, low]
+                  required: [id, chapterId, title, startPage, endPage, confidence]
+            required: [id, title, startPage, endPage, confidence, sections]
+        tables:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              page:
+                type: integer
+              headers:
+                type: array
+                items:
+                  type: string
+              rows:
+                type: array
+                items:
+                  type: array
+                  items:
+                    type: string
+              confidence:
+                type: number
+            required: [id, page, headers, rows, confidence]
+      required: [metadata, pages, chapters, tables]
+    ChapterOnlyBody:
+      type: object
+      description: Body accepted by quick-summary, explain-simply, and glossary-builder.
+      properties:
+        chapterId:
+          type: string
+          minLength: 1
+
+    FlashcardsBody:
+      type: object
+      properties:
+        chapterId:
+          type: string
+          minLength: 1
+        count:
+          type: integer
+          minimum: 1
+          maximum: 50
+
+    PracticeCenterBody:
+      type: object
+      properties:
+        chapterId:
+          type: string
+          minLength: 1
+        questionCount:
+          type: integer
+          minimum: 1
+          maximum: 50
+
+    QuickSummaryResult:
+      type: object
+      properties:
+        summary:
+          type: string
+          minLength: 1
+        bulletPoints:
+          type: array
+          minItems: 1
+          items:
+            type: string
+      required: [summary, bulletPoints]
+
+    ExplainSimplyResult:
+      type: object
+      properties:
+        explanation:
+          type: string
+          minLength: 1
+        keyTakeaways:
+          type: array
+          minItems: 1
+          items:
+            type: string
+      required: [explanation, keyTakeaways]
+
+    GlossaryBuilderResult:
+      type: object
+      properties:
+        terms:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            properties:
+              term:
+                type: string
+                minLength: 1
+              definition:
+                type: string
+                minLength: 1
+            required: [term, definition]
+      required: [terms]
+
+    FlashcardsResult:
+      type: object
+      properties:
+        flashcards:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            properties:
+              question:
+                type: string
+                minLength: 1
+              answer:
+                type: string
+                minLength: 1
+            required: [question, answer]
+      required: [flashcards]
+
+    PracticeCenterResult:
+      type: object
+      properties:
+        questions:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            properties:
+              question:
+                type: string
+                minLength: 1
+              options:
+                type: array
+                minItems: 2
+                items:
+                  type: string
+              answer:
+                type: string
+                minLength: 1
+              explanation:
+                type: string
+            required: [question, answer]
+      required: [questions]
+
+    ExportRequestBody:
+      description: >
+        Discriminated union on "feature". "result" must match the exact
+        response schema of that feature (the same shape returned as
+        `data` by the corresponding /ai/* route).
+      oneOf:
+        - type: object
+          properties:
+            feature:
+              type: string
+              enum: [quick-summary]
+            result:
+              $ref: "#/components/schemas/QuickSummaryResult"
+          required: [feature, result]
+        - type: object
+          properties:
+            feature:
+              type: string
+              enum: [explain-simply]
+            result:
+              $ref: "#/components/schemas/ExplainSimplyResult"
+          required: [feature, result]
+        - type: object
+          properties:
+            feature:
+              type: string
+              enum: [glossary-builder]
+            result:
+              $ref: "#/components/schemas/GlossaryBuilderResult"
+          required: [feature, result]
+        - type: object
+          properties:
+            feature:
+              type: string
+              enum: [flashcards]
+            result:
+              $ref: "#/components/schemas/FlashcardsResult"
+          required: [feature, result]
+        - type: object
+          properties:
+            feature:
+              type: string
+              enum: [practice-center]
+            result:
+              $ref: "#/components/schemas/PracticeCenterResult"
+          required: [feature, result]
+      discriminator:
+        propertyName: feature
